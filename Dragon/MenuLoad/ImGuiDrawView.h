@@ -1,21 +1,18 @@
 //
 //  ImGuiDrawView.h
-//  ImGuiTest
-//
-//  Created by yiming on 2021/6/2.
 //
 
+#pragma once
 
 #import <UIKit/UIKit.h>
+
 NS_ASSUME_NONNULL_BEGIN
 
-
-@interface ImGuiDrawView : UIViewController
+@interface DRGImGuiDrawView : UIViewController
 
 + (void)showChange:(BOOL)open;
 + (BOOL)isMenuShowing;
 - (void)updateIOWithTouchEvent:(UIEvent *)event;
-
 
 @end
 

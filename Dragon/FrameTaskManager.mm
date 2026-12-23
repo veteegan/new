@@ -38,20 +38,42 @@ void VftSwapFunc(void* Instance, void* NewFunc, void*& OrigFunc, int32 Index)
     if (!Instance || !NewFunc || Index < 0)
         return;
 
-    void** Vft = *reinterpret_cast<void***>(Instance);
-    if (!Vft)
+    const IMemoryUtils* mem = IMemoryUtils::Get();
+    if (mem->IsBadReadPtr(Instance))
         return;
 
-    if (Vft[Index] != NewFunc)
+    void** Vft = *reinterpret_cast<void***>(Instance);
+    if (!Vft || mem->IsBadReadPtr(Vft))
+        return;
+
+    void** Slot = &Vft[Index];
+    if (mem->IsBadReadPtr(Slot))
+        return;
+
+    if (*Slot == NewFunc)
+        return;
+
+    OrigFunc = *Slot;
+
+    const vm_address_t slotAddr = reinterpret_cast<vm_address_t>(Slot);
+    if (mem->VirtualProtect(slotAddr, sizeof(void*), VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) ||
+        mem->VirtualProtect(slotAddr, sizeof(void*), VM_PROT_READ | VM_PROT_WRITE))
     {
-        OrigFunc = Vft[Index];
-        void** Slot = &Vft[Index];
-        if (IMemoryUtils::Get()->VirtualProtect(reinterpret_cast<vm_address_t>(Slot), sizeof(void*), VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY))
-        {
-            *Slot = NewFunc;
-            IMemoryUtils::Get()->VirtualProtect(reinterpret_cast<vm_address_t>(Slot), sizeof(void*), VM_PROT_READ);
-        }
-        else
+        *Slot = NewFunc;
+        mem->VirtualProtect(slotAddr, sizeof(void*), VM_PROT_READ);
+        return;
+    }
+
+    // Fail-closed: only write directly if the page is already confirmed writable
+    vm_address_t regionAddr = slotAddr;
+    vm_size_t regionSize = 0;
+    vm_region_basic_info_data_64_t info{};
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+    mach_port_t objName = MACH_PORT_NULL;
+    if (vm_region_64(mach_task_self_, &regionAddr, &regionSize, VM_REGION_BASIC_INFO_64,
+                     reinterpret_cast<vm_region_info_t>(&info), &count, &objName) == KERN_SUCCESS)
+    {
+        if (info.protection & VM_PROT_WRITE)
         {
             *Slot = NewFunc;
         }
@@ -4577,7 +4599,7 @@ void new_TickActor(AShooterPlayerController* _this, float DeltaTime, int32 TickT
 
                     if (GameData)
                     {
-                        const int32 GenderCount = std::min<int32>(2, GameData->PlayerCharacterGenderDefinitions.Num());
+                        constexpr int32 GenderCount = 2;
                         for (int32 Index = 0; Index < GenderCount; ++Index)
                         {
                             for (FLinearColor& BodyColor : GameData->PlayerCharacterGenderDefinitions[Index].ColorSetBody)
@@ -4748,79 +4770,115 @@ void UpdateEngineIni()
     }
 }
 
-ENTRY_POINT void __Entry(void)
+ENTRY_POINT static void DRG_Entry(void)
 {
-    SwizzleObjCMethod(objc_getClass("UIWindow"), @selector(sendEvent:), (IMP)(new_sendEvent), (IMP*)(&orig_sendEvent));
-
-    CallAfterSeconds(2)
+    @try
     {
-        ScreenRect.Init();
-
-        const bool hasMainImage = (_dyld_get_image_header(0) != nullptr);
-        const uintptr_t imageBase = SDK::InSDKUtils::GetImageBase();
-        if (hasMainImage)
+        try
         {
-            FName::GNames = *reinterpret_cast<TNameEntryArray**>(imageBase + Offsets::GNames);
-        }
+            CallAfterSeconds(4)
+            {
+                @try
+                {
+                    try
+                    {
+                        Class uiWindowClass = objc_getClass("UIWindow");
+                        if (uiWindowClass)
+                        {
+                            SwizzleObjCMethod(uiWindowClass, @selector(sendEvent:), (IMP)(new_sendEvent), (IMP*)(&orig_sendEvent));
+                        }
 
-        CGPMemoryScanner Scanner("ShooterGame");
+                        ScreenRect.Init();
+
+                        const bool hasMainImage = (_dyld_get_image_header(0) != nullptr);
+                        const uintptr_t imageBase = SDK::InSDKUtils::GetImageBase();
+                        if (hasMainImage)
+                        {
+                            const void* gnamesSlot = reinterpret_cast<const void*>(imageBase + Offsets::GNames);
+                            if (!IMemoryUtils::Get()->IsBadReadPtr(gnamesSlot))
+                            {
+                                FName::GNames = *reinterpret_cast<TNameEntryArray* const*>(gnamesSlot);
+                            }
+                        }
+
+                        CGPMemoryScanner Scanner("ShooterGame");
 
 #define InitFunc(Func, Address) Func = decltype(Func)(Address)
 #define InitFuncWithOffset(Func, Offset) Func = hasMainImage ? decltype(Func)(imageBase + Offset) : nullptr
-        void* FMemory_Realloc_Address      = (void*)Scanner.FindDirectSig("? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F3 03 02 AA F4 03 01 AA F5 03 00 AA ? ? ? ? ? ? ? 91 ? ? ? F9");
-        void* SetClientTravel_Address      = (void*)Scanner.FindDirectSig("? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F3 03 03 AA F4 03 02 AA ? ? ? B9 ? ? ? 34");
-        void* FName_Constructor_Address    = hasMainImage ? (void*)(imageBase + 0x1014010EC) : nullptr;
-        void* UFont_GetCharSize_Address    = (void*)Scanner.FindDirectSig("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F3 03 03 AA F4 03 02 AA F6 03 01 AA F5 03 00 AA ? ? ? B9 ? ? ? B9 ? ? ? 39");
-        void* UFont_GetCharKerning_Address = (void*)Scanner.FindDirectSig("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F5 03 00 AA ? ? ? 39 ? ? ? 71");
-        void* FText_Constructor_Address    = (void*)Scanner.FindDirectSig("? ? ? D1 ? ? ? 6D ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F5 03 01 AA F3 03 00 AA ? ? ? 52");
+                        void* FMemory_Realloc_Address      = (void*)Scanner.FindDirectSig("? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F3 03 02 AA F4 03 01 AA F5 03 00 AA ? ? ? ? ? ? ? 91 ? ? ? F9");
+                        void* SetClientTravel_Address      = (void*)Scanner.FindDirectSig("? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F3 03 03 AA F4 03 02 AA ? ? ? B9 ? ? ? 34");
+                        void* FName_Constructor_Address    = hasMainImage ? (void*)(imageBase + 0x1014010EC) : nullptr;
+                        void* UFont_GetCharSize_Address    = (void*)Scanner.FindDirectSig("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F3 03 03 AA F4 03 02 AA F6 03 01 AA F5 03 00 AA ? ? ? B9 ? ? ? B9 ? ? ? 39");
+                        void* UFont_GetCharKerning_Address = (void*)Scanner.FindDirectSig("? ? ? D1 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F5 03 00 AA ? ? ? 39 ? ? ? 71");
+                        void* FText_Constructor_Address    = (void*)Scanner.FindDirectSig("? ? ? D1 ? ? ? 6D ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? A9 ? ? ? 91 F5 03 01 AA F3 03 00 AA ? ? ? 52");
 
-        InitFunc(FName::Constructor, FName_Constructor_Address);
-        InitFunc(FText::Constructor, FText_Constructor_Address);
-        InitFunc(FMemory::EngineRealloc, FMemory_Realloc_Address);
-        InitFunc(SetClientTravel_Internal, SetClientTravel_Address);
-        InitFunc(FontManager::_GetCharSize, UFont_GetCharSize_Address);
-        InitFunc(FontManager::_GetCharKerning, UFont_GetCharKerning_Address);
+                        InitFunc(FName::Constructor, FName_Constructor_Address);
+                        InitFunc(FText::Constructor, FText_Constructor_Address);
+                        InitFunc(FMemory::EngineRealloc, FMemory_Realloc_Address);
+                        InitFunc(SetClientTravel_Internal, SetClientTravel_Address);
+                        InitFunc(FontManager::_GetCharSize, UFont_GetCharSize_Address);
+                        InitFunc(FontManager::_GetCharKerning, UFont_GetCharKerning_Address);
 
-        InitFuncWithOffset(K2_DrawLine, 0x102BBBE0C);
-        InitFuncWithOffset(K2_DrawText, 0x102BC0138);
-        InitFuncWithOffset(K2_DrawTexture, 0x102BBFE90);
-        InitFuncWithOffset(K2_SetRelativeRotation_Internal, 0x102659ACC);
-        InitFuncWithOffset(LineOfSightTo, 0x1026E3338);
-        InitFuncWithOffset(GetShootingCameraLocation, 0x100BDB550);
-        InitFuncWithOffset(StaticLoadClass, 0x101560AF0);
+                        InitFuncWithOffset(K2_DrawLine, 0x102BBBE0C);
+                        InitFuncWithOffset(K2_DrawText, 0x102BC0138);
+                        InitFuncWithOffset(K2_DrawTexture, 0x102BBFE90);
+                        InitFuncWithOffset(K2_SetRelativeRotation_Internal, 0x102659ACC);
+                        InitFuncWithOffset(LineOfSightTo, 0x1026E3338);
+                        InitFuncWithOffset(GetShootingCameraLocation, 0x100BDB550);
+                        InitFuncWithOffset(StaticLoadClass, 0x101560AF0);
 
 #undef InitFunc
 #undef InitFuncWithOffset
 
-        if (FName::GNames && FName::Constructor)
-        {
-            FNames::FindAll();
+                        if (FName::GNames && FName::Constructor)
+                        {
+                            FNames::FindAll();
 
-            for (size_t Index = 0; Index < DinoClasses.size(); ++Index)
-            {
-                int32 CompIndex = *FName(DinoClasses[Index].c_str());
-                FNameDinoMap.emplace(CompIndex, static_cast<int32>(Index));
-            }
+                            for (size_t Index = 0; Index < DinoClasses.size(); ++Index)
+                            {
+                                int32 CompIndex = *FName(DinoClasses[Index].c_str());
+                                FNameDinoMap.emplace(CompIndex, static_cast<int32>(Index));
+                            }
+                        }
+
+                        if (hasMainImage)
+                        {
+                            const void* fpsAddr = reinterpret_cast<const void*>(imageBase + 0x104468130);
+                            if (!IMemoryUtils::Get()->IsBadReadPtr(fpsAddr))
+                            {
+                                GAverageFPS = (float*)fpsAddr;
+                            }
+                        }
+
+                        std::thread(DrawDataThread).detach();
+
+                        VftSwapFunc(UShooterGameViewportClient::GetDefaultObj(), (void*)new_PostRender, (void*&)orig_PostRender, 128);
+                        VftSwapFunc(AShooterPlayerController::GetDefaultObj(), (void*)new_TickActor, (void*&)orig_TickActor, 155);
+                        VftSwapFunc(UInterpGroup::GetDefaultObj(), (void*)new_UpdateGroup, (void*&)orig_UpdateGroup, 77);
+                        VftSwapFunc(AShooterPlayerController::GetDefaultObj(), (void*)new_UpdateRotation, (void*&)orig_UpdateRotation, 429);
+                        VftSwapFunc(AShooterCharacter::GetDefaultObj(), (void*)new_AShooterCharacter$ProcessEvent, (void*&)orig_AShooterCharacter$ProcessEvent, Offsets::ProcessEventIdx);
+                        VftSwapFunc(APrimalDinoCharacter::GetDefaultObj(), (void*)new_APrimalDinoCharacter$PlayHitEffect, (void*&)orig_APrimalDinoCharacter$PlayHitEffect, 496);
+                        VftSwapFunc(AShooterWeapon_Instant::GetDefaultObj(), (void*)new_GetAdjustedAim, (void*&)orig_GetAdjustedAim, 334);
+                        VftSwapFunc(UShooterEngine::GetDefaultObj(), (void*)new_UShooterEngine$Tick, (void*&)orig_UShooterEngine$Tick, 94);
+
+                        UpdateEngineIni();
+                    }
+                    catch (...)
+                    {
+                    }
+                }
+                @catch (NSException* /*exception*/)
+                {
+                }
+            });
         }
-
-        if (hasMainImage)
+        catch (...)
         {
-            GAverageFPS = (float*)(imageBase + 0x104468130);
         }
-
-        std::thread(DrawDataThread).detach();
-
-        VftSwapFunc(UShooterGameViewportClient::GetDefaultObj(), (void*)new_PostRender, (void*&)orig_PostRender, 128);
-        VftSwapFunc(AShooterPlayerController::GetDefaultObj(), (void*)new_TickActor, (void*&)orig_TickActor, 155);
-        VftSwapFunc(UInterpGroup::GetDefaultObj(), (void*)new_UpdateGroup, (void*&)orig_UpdateGroup, 77);
-        VftSwapFunc(AShooterPlayerController::GetDefaultObj(), (void*)new_UpdateRotation, (void*&)orig_UpdateRotation, 429);
-        VftSwapFunc(AShooterCharacter::GetDefaultObj(), (void*)new_AShooterCharacter$ProcessEvent, (void*&)orig_AShooterCharacter$ProcessEvent, Offsets::ProcessEventIdx);
-        VftSwapFunc(APrimalDinoCharacter::GetDefaultObj(), (void*)new_APrimalDinoCharacter$PlayHitEffect, (void*&)orig_APrimalDinoCharacter$PlayHitEffect, 496);
-        VftSwapFunc(AShooterWeapon_Instant::GetDefaultObj(), (void*)new_GetAdjustedAim, (void*&)orig_GetAdjustedAim, 334);
-        VftSwapFunc(UShooterEngine::GetDefaultObj(), (void*)new_UShooterEngine$Tick, (void*&)orig_UShooterEngine$Tick, 94);
-
-        UpdateEngineIni();
-    });
+    }
+    @catch (NSException* /*exception*/)
+    {
+    }
 }
 
 

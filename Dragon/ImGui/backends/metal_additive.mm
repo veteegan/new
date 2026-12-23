@@ -65,7 +65,7 @@ extern "C" IMGUI_IMPL_API ImDrawCallback ImGui_ImplMetal_AdditiveOffCallback(voi
 #pragma mark - Support classes
 
 // A wrapper around a MTLBuffer object that knows the last time it was reused
-@interface MetalBuffer : NSObject
+@interface DRGMetalBuffer : NSObject
 @property (nonatomic, strong) id<MTLBuffer> buffer;
 @property (nonatomic, assign) double        lastReuseTime;
 - (instancetype)initWithBuffer:(id<MTLBuffer>)buffer;
@@ -73,7 +73,7 @@ extern "C" IMGUI_IMPL_API ImDrawCallback ImGui_ImplMetal_AdditiveOffCallback(voi
 
 // An object that encapsulates the data necessary to uniquely identify a
 // render pipeline state. These are used as cache keys.
-@interface FramebufferDescriptor : NSObject<NSCopying>
+@interface DRGFramebufferDescriptor : NSObject<NSCopying>
 @property (nonatomic, assign) unsigned long  sampleCount;
 @property (nonatomic, assign) MTLPixelFormat colorPixelFormat;
 @property (nonatomic, assign) MTLPixelFormat depthPixelFormat;
@@ -81,7 +81,7 @@ extern "C" IMGUI_IMPL_API ImDrawCallback ImGui_ImplMetal_AdditiveOffCallback(voi
 - (instancetype)initWithRenderPassDescriptor:(MTLRenderPassDescriptor*)renderPassDescriptor;
 @end
 
-@interface MetalTexture : NSObject
+@interface DRGMetalTexture : NSObject
 @property (nonatomic, strong) id<MTLTexture> metalTexture;
 - (instancetype)initWithTexture:(id<MTLTexture>)metalTexture;
 @end
@@ -89,22 +89,22 @@ extern "C" IMGUI_IMPL_API ImDrawCallback ImGui_ImplMetal_AdditiveOffCallback(voi
 // A singleton that stores long-lived objects that are needed by the Metal
 // renderer backend. Stores the render pipeline state cache and the default
 // font texture, and manages the reusable buffer cache.
-@interface MetalContext : NSObject
-@property (nonatomic, strong) id<MTLDevice>                 device;
-@property (nonatomic, strong) id<MTLDepthStencilState>      depthStencilState;
-@property (nonatomic, strong) FramebufferDescriptor*        framebufferDescriptor; // framebuffer descriptor for current frame; transient
-@property (nonatomic, strong) NSMutableDictionary*          renderPipelineStateCache; // pipeline cache; keyed on framebuffer descriptors
-@property (nonatomic, strong) NSMutableDictionary*          renderPipelineStateCacheAdditive;
-@property (nonatomic, strong) NSMutableArray<MetalBuffer*>* bufferCache;
-@property (nonatomic, assign) double                        lastBufferCachePurge;
-- (MetalBuffer*)dequeueReusableBufferOfLength:(NSUInteger)length device:(id<MTLDevice>)device;
-- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(FramebufferDescriptor*)descriptor device:(id<MTLDevice>)device;
-- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(FramebufferDescriptor*)descriptor device:(id<MTLDevice>)device additive:(BOOL)additive;
+@interface DRGMetalContext : NSObject
+@property (nonatomic, strong) id<MTLDevice>                    device;
+@property (nonatomic, strong) id<MTLDepthStencilState>         depthStencilState;
+@property (nonatomic, strong) DRGFramebufferDescriptor*        framebufferDescriptor; // framebuffer descriptor for current frame; transient
+@property (nonatomic, strong) NSMutableDictionary*             renderPipelineStateCache; // pipeline cache; keyed on framebuffer descriptors
+@property (nonatomic, strong) NSMutableDictionary*             renderPipelineStateCacheAdditive;
+@property (nonatomic, strong) NSMutableArray<DRGMetalBuffer*>* bufferCache;
+@property (nonatomic, assign) double                           lastBufferCachePurge;
+- (DRGMetalBuffer*)dequeueReusableBufferOfLength:(NSUInteger)length device:(id<MTLDevice>)device;
+- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(DRGFramebufferDescriptor*)descriptor device:(id<MTLDevice>)device;
+- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(DRGFramebufferDescriptor*)descriptor device:(id<MTLDevice>)device additive:(BOOL)additive;
 @end
 
 struct ImGui_ImplMetal_Data
 {
-    MetalContext*               SharedMetalContext;
+    DRGMetalContext*            SharedMetalContext;
 
     ImGui_ImplMetal_Data()      { memset((void*)this, 0, sizeof(*this)); }
 };
@@ -164,7 +164,7 @@ bool ImGui_ImplMetal_Init(id<MTLDevice> device)
     io.BackendFlags |= ImGuiBackendFlags_RendererHasVtxOffset;  // We can honor the ImDrawCmd::VtxOffset field, allowing for large meshes.
     io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;   // We can honor ImGuiPlatformIO::Textures[] requests during render.
 
-    bd->SharedMetalContext = [[MetalContext alloc] init];
+    bd->SharedMetalContext = [[DRGMetalContext alloc] init];
     bd->SharedMetalContext.device = device;
 
     return true;
@@ -191,9 +191,9 @@ void ImGui_ImplMetal_NewFrame(MTLRenderPassDescriptor* renderPassDescriptor)
     if (bd == nullptr || bd->SharedMetalContext == nil || renderPassDescriptor == nil)
         return;
 #ifdef IMGUI_IMPL_METAL_CPP
-    bd->SharedMetalContext.framebufferDescriptor = [[[FramebufferDescriptor alloc] initWithRenderPassDescriptor:renderPassDescriptor]autorelease];
+    bd->SharedMetalContext.framebufferDescriptor = [[[DRGFramebufferDescriptor alloc] initWithRenderPassDescriptor:renderPassDescriptor]autorelease];
 #else
-    bd->SharedMetalContext.framebufferDescriptor = [[FramebufferDescriptor alloc] initWithRenderPassDescriptor:renderPassDescriptor];
+    bd->SharedMetalContext.framebufferDescriptor = [[DRGFramebufferDescriptor alloc] initWithRenderPassDescriptor:renderPassDescriptor];
 #endif
     if (bd->SharedMetalContext.depthStencilState == nil && bd->SharedMetalContext.device != nil)
         ImGui_ImplMetal_CreateDeviceObjects(bd->SharedMetalContext.device);
@@ -201,7 +201,7 @@ void ImGui_ImplMetal_NewFrame(MTLRenderPassDescriptor* renderPassDescriptor)
 
 static void ImGui_ImplMetal_SetupRenderState(ImDrawData* draw_data, id<MTLCommandBuffer> commandBuffer,
     id<MTLRenderCommandEncoder> commandEncoder, id<MTLRenderPipelineState> renderPipelineState,
-    MetalBuffer* vertexBuffer, size_t vertexBufferOffset)
+    DRGMetalBuffer* vertexBuffer, size_t vertexBufferOffset)
 {
     IM_UNUSED(commandBuffer);
     ImGui_ImplMetal_Data* bd = ImGui_ImplMetal_GetBackendData();
@@ -256,7 +256,7 @@ void ImGui_ImplMetal_RenderDrawData(ImDrawData* draw_data, id<MTLCommandBuffer> 
     ImGui_ImplMetal_Data* bd = ImGui_ImplMetal_GetBackendData();
     if (!draw_data || !commandBuffer || !commandEncoder || !bd || !bd->SharedMetalContext || !commandBuffer.device)
         return;
-    MetalContext* ctx = bd->SharedMetalContext;
+    DRGMetalContext* ctx = bd->SharedMetalContext;
     if (!ctx.framebufferDescriptor)
         return;
 
@@ -284,8 +284,8 @@ void ImGui_ImplMetal_RenderDrawData(ImDrawData* draw_data, id<MTLCommandBuffer> 
     // Clamp to avoid length==0 allocations (some drivers return nil)
     size_t vertexBufferLength = MAX((size_t)1, (size_t)draw_data->TotalVtxCount * sizeof(ImDrawVert));
     size_t indexBufferLength  = MAX((size_t)1, (size_t)draw_data->TotalIdxCount * sizeof(ImDrawIdx));
-    MetalBuffer* vertexBuffer = [ctx dequeueReusableBufferOfLength:vertexBufferLength device:commandBuffer.device];
-    MetalBuffer* indexBuffer  = [ctx dequeueReusableBufferOfLength:indexBufferLength  device:commandBuffer.device];
+    DRGMetalBuffer* vertexBuffer = [ctx dequeueReusableBufferOfLength:vertexBufferLength device:commandBuffer.device];
+    DRGMetalBuffer* indexBuffer  = [ctx dequeueReusableBufferOfLength:indexBufferLength  device:commandBuffer.device];
     if (!vertexBuffer || !vertexBuffer.buffer || !vertexBuffer.buffer.contents ||
         !indexBuffer || !indexBuffer.buffer || !indexBuffer.buffer.contents)
         return;
@@ -367,7 +367,7 @@ void ImGui_ImplMetal_RenderDrawData(ImDrawData* draw_data, id<MTLCommandBuffer> 
         indexBufferOffset  += (size_t)draw_list->IdxBuffer.Size * sizeof(ImDrawIdx);
     }
 
-    MetalContext* sharedMetalContext = bd->SharedMetalContext;
+    DRGMetalContext* sharedMetalContext = bd->SharedMetalContext;
     [commandBuffer addCompletedHandler:^(id<MTLCommandBuffer>)
     {
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -385,7 +385,7 @@ static void ImGui_ImplMetal_DestroyTexture(ImTextureData* tex)
 {
     if (!tex || !tex->BackendUserData)
         return;
-    MetalTexture* backend_tex = (__bridge_transfer MetalTexture*)(tex->BackendUserData);
+    DRGMetalTexture* backend_tex = (__bridge_transfer DRGMetalTexture*)(tex->BackendUserData);
     if (backend_tex == nullptr)
         return;
     backend_tex.metalTexture = nil;
@@ -430,7 +430,7 @@ void ImGui_ImplMetal_UpdateTexture(ImTextureData* tex)
         if (!texture)
             return;
         [texture replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)tex->Width, (NSUInteger)tex->Height) mipmapLevel:0 withBytes:tex->Pixels bytesPerRow:(NSUInteger)tex->Width * 4];
-        MetalTexture* backend_tex = [[MetalTexture alloc] initWithTexture:texture];
+        DRGMetalTexture* backend_tex = [[DRGMetalTexture alloc] initWithTexture:texture];
 
         // Store identifiers
         tex->SetTexID((ImTextureID)(intptr_t)texture);
@@ -441,7 +441,7 @@ void ImGui_ImplMetal_UpdateTexture(ImTextureData* tex)
     {
         // Update selected blocks. We only ever write to textures regions which have never been used before!
         // This backend choose to use tex->Updates[] but you can use tex->UpdateRect to upload a single region.
-        MetalTexture* backend_tex = (__bridge MetalTexture*)(tex->BackendUserData);
+        DRGMetalTexture* backend_tex = (__bridge DRGMetalTexture*)(tex->BackendUserData);
         if (!backend_tex || !backend_tex.metalTexture)
             return;
         for (ImTextureRect& r : tex->Updates)
@@ -492,9 +492,9 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
     [bd->SharedMetalContext.renderPipelineStateCacheAdditive removeAllObjects];
 }
 
-#pragma mark - MetalBuffer implementation
+#pragma mark - DRGMetalBuffer implementation
 
-@implementation MetalBuffer
+@implementation DRGMetalBuffer
 - (instancetype)initWithBuffer:(id<MTLBuffer>)buffer
 {
     if ((self = [super init]))
@@ -506,9 +506,9 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
 }
 @end
 
-#pragma mark - FramebufferDescriptor implementation
+#pragma mark - DRGFramebufferDescriptor implementation
 
-@implementation FramebufferDescriptor
+@implementation DRGFramebufferDescriptor
 - (instancetype)initWithRenderPassDescriptor:(MTLRenderPassDescriptor*)rpd
 {
     if ((self = [super init]))
@@ -529,7 +529,7 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
 
 - (nonnull id)copyWithZone:(nullable NSZone*)zone
 {
-    FramebufferDescriptor* copy = [[FramebufferDescriptor allocWithZone:zone] init];
+    DRGFramebufferDescriptor* copy = [[DRGFramebufferDescriptor allocWithZone:zone] init];
     copy.sampleCount = self.sampleCount;
     copy.colorPixelFormat = self.colorPixelFormat;
     copy.depthPixelFormat = self.depthPixelFormat;
@@ -549,8 +549,8 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
 
 - (BOOL)isEqual:(id)object
 {
-    FramebufferDescriptor* other = object;
-    if (![other isKindOfClass:[FramebufferDescriptor class]])
+    DRGFramebufferDescriptor* other = object;
+    if (![other isKindOfClass:[DRGFramebufferDescriptor class]])
         return NO;
     return other.sampleCount == self.sampleCount      &&
     other.colorPixelFormat   == self.colorPixelFormat &&
@@ -560,9 +560,9 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
 
 @end
 
-#pragma mark - MetalTexture implementation
+#pragma mark - DRGMetalTexture implementation
 
-@implementation MetalTexture
+@implementation DRGMetalTexture
 - (instancetype)initWithTexture:(id<MTLTexture>)metalTexture
 {
     if ((self = [super init]))
@@ -572,9 +572,9 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
 
 @end
 
-#pragma mark - MetalContext implementation
+#pragma mark - DRGMetalContext implementation
 
-@implementation MetalContext
+@implementation DRGMetalContext
 - (instancetype)init
 {
     if ((self = [super init]))
@@ -587,7 +587,7 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
     return self;
 }
 
-- (MetalBuffer*)dequeueReusableBufferOfLength:(NSUInteger)length device:(id<MTLDevice>)device
+- (DRGMetalBuffer*)dequeueReusableBufferOfLength:(NSUInteger)length device:(id<MTLDevice>)device
 {
     double now = GetMachAbsoluteTimeInSeconds();
 
@@ -597,7 +597,7 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
         if (now - self.lastBufferCachePurge > 1.0)
         {
             NSMutableArray* survivors = [NSMutableArray array];
-            for (MetalBuffer* candidate in self.bufferCache)
+            for (DRGMetalBuffer* candidate in self.bufferCache)
                 if (candidate.lastReuseTime > self.lastBufferCachePurge)
                     [survivors addObject:candidate];
             self.bufferCache = [survivors mutableCopy];
@@ -605,8 +605,8 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
         }
 
         // See if we have a buffer we can reuse
-        MetalBuffer* bestCandidate = nil;
-        for (MetalBuffer* candidate in self.bufferCache)
+        DRGMetalBuffer* bestCandidate = nil;
+        for (DRGMetalBuffer* candidate in self.bufferCache)
             if (candidate.buffer.length >= length && (bestCandidate == nil || bestCandidate.lastReuseTime > candidate.lastReuseTime))
                 bestCandidate = candidate;
 
@@ -620,16 +620,16 @@ void ImGui_ImplMetal_DestroyDeviceObjects()
 
     // No luck; make a new buffer
     id<MTLBuffer> backing = [device newBufferWithLength:length options:MTLResourceStorageModeShared];
-    return [[MetalBuffer alloc] initWithBuffer:backing];
+    return [[DRGMetalBuffer alloc] initWithBuffer:backing];
 }
 
-- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(FramebufferDescriptor*)descriptor
+- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(DRGFramebufferDescriptor*)descriptor
                                                                    device:(id<MTLDevice>)device
 {
     return [self renderPipelineStateForFramebufferDescriptor:descriptor device:device additive:NO];
 }
 
-- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(FramebufferDescriptor*)descriptor
+- (id<MTLRenderPipelineState>)renderPipelineStateForFramebufferDescriptor:(DRGFramebufferDescriptor*)descriptor
                                                                    device:(id<MTLDevice>)device
                                                                  additive:(BOOL)additive
 {

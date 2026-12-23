@@ -2,7 +2,7 @@
 
 #import <UIKit/UIKit.h>
 
-extern "C" void OpenURL(const char *url) {
+extern "C" void DRG_OpenURL(const char *url) {
     if (!url || !*url)
         return;
 

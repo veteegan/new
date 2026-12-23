@@ -327,7 +327,7 @@ public:
     {
         const char* home = std::getenv("HOME");
         std::filesystem::path base = (home && *home) ? std::filesystem::path(home) : std::filesystem::temp_directory_path();
-        return base / "Documents" / "Settings.txt";
+        return base / "Documents" / "DragonMenuSettings.bin";
     }
 
     void Save()

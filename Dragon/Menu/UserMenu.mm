@@ -159,7 +159,7 @@ void UserMenu::SaveOnce() {
 
         NSData *colorData = [NSData dataWithBytes:&colorArray length:sizeof(colorArray)];
 
-        NSString *key = [NSString stringWithUTF8String:entry.name];
+        NSString *key = [NSString stringWithFormat:@"DRGTheme_%s", entry.name];
         [defaults setObject:colorData forKey:key];
     }
 
@@ -221,7 +221,7 @@ void UserMenu::LoadOnce() {
     style.Colors[ImGuiCol_TableRowBgAlt]          = ImVec4(0, 0, 0, 0);
 
     for (const auto& entry : C0L0R) {
-        NSString *key = [NSString stringWithUTF8String:entry.name];
+        NSString *key = [NSString stringWithFormat:@"DRGTheme_%s", entry.name];
         id rawObj = key ? [defaults objectForKey:key] : nil;
 
         if ([rawObj isKindOfClass:[NSData class]] && [(NSData*)rawObj length] == sizeof(float) * 4) {
@@ -3542,23 +3542,28 @@ void UserMenu::AdminHeader() {
                     [alert addAction:cancel];
 
                     dispatch_async(dispatch_get_main_queue(), ^{
-                        UIWindow* keyWindow = nil;
-                        if (@available(iOS 13.0, *)) {
-                            for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
-                                if ([scene isKindOfClass:[UIWindowScene class]]) {
-                                    UIWindowScene* ws = (UIWindowScene*)scene;
-                                    for (UIWindow* w in ws.windows) {
-                                        if (w.isKeyWindow) { keyWindow = w; break; }
+                        UIViewController* presenter = nil;
+                        if (GOverlayWindow && GOverlayWindow.rootViewController) {
+                            presenter = GOverlayWindow.rootViewController;
+                        } else {
+                            UIWindow* keyWindow = nil;
+                            if (@available(iOS 13.0, *)) {
+                                for (UIScene* scene in UIApplication.sharedApplication.connectedScenes) {
+                                    if ([scene isKindOfClass:[UIWindowScene class]]) {
+                                        UIWindowScene* ws = (UIWindowScene*)scene;
+                                        for (UIWindow* w in ws.windows) {
+                                            if (w.isKeyWindow) { keyWindow = w; break; }
+                                        }
+                                        if (!keyWindow && ws.windows.firstObject) keyWindow = ws.windows.firstObject;
+                                        if (keyWindow) break;
                                     }
-                                    if (!keyWindow && ws.windows.firstObject) keyWindow = ws.windows.firstObject;
-                                    if (keyWindow) break;
                                 }
                             }
+                            if (!keyWindow) {
+                                keyWindow = UIApplication.sharedApplication.windows.firstObject;
+                            }
+                            presenter = keyWindow ? keyWindow.rootViewController : nil;
                         }
-                        if (!keyWindow) {
-                            keyWindow = UIApplication.sharedApplication.windows.firstObject;
-                        }
-                        UIViewController* presenter = keyWindow ? keyWindow.rootViewController : nil;
                         while (presenter.presentedViewController) {
                             presenter = presenter.presentedViewController;
                         }

@@ -1,22 +1,45 @@
 #import <UIKit/UIKit.h>
 #import <ImageIO/ImageIO.h>
+#include <atomic>
 
 #include "Includes.h"
 #include "../Menu/Map.h"
 
-@interface MenuLoad()
+@interface DRGMenuLoad ()
 
-@property (nonatomic, strong) ImGuiDrawView* ImGuiView;
-@property (nonatomic, strong) UIImage* CachedGifImage;
+@property (nonatomic, strong) DRGImGuiDrawView* ImGuiView;
+@property (nonatomic, strong) UIImage* CachedButtonImage;
+@property (nonatomic, assign) BOOL bInitialized;
 
-- (ImGuiDrawView*)GetImGuiDrawView;
-- (void)InitializeGestureRecognizers;
+- (DRGImGuiDrawView*)GetImGuiDrawView;
+- (void)InitializeOverlayInScene:(UIWindowScene* _Nullable)WindowScene fallbackWindow:(UIWindow* _Nullable)FallbackWindow;
 
 @end
 
-static MenuLoad* GExtraInfo = nil;
+static DRGMenuLoad* GDRGMenuController = nil;
+static std::atomic<bool> GDRGObserversRegistered{false};
 
-static UIWindow* GetActiveKeyWindow(void)
+static UIWindowScene* _Nullable GetActiveWindowScene(void) API_AVAILABLE(ios(13.0))
+{
+    UIApplication* app = [UIApplication sharedApplication];
+    if (!app)
+        return nil;
+
+    UIWindowScene* fallbackScene = nil;
+    for (UIScene* scene in app.connectedScenes)
+    {
+        if (![scene isKindOfClass:[UIWindowScene class]])
+            continue;
+        UIWindowScene* ws = (UIWindowScene*)scene;
+        if (ws.activationState == UISceneActivationStateForegroundActive)
+            return ws;
+        if (!fallbackScene)
+            fallbackScene = ws;
+    }
+    return fallbackScene;
+}
+
+static UIWindow* _Nullable GetActiveKeyWindow(void)
 {
     UIApplication* app = [UIApplication sharedApplication];
     if (!app)
@@ -24,44 +47,40 @@ static UIWindow* GetActiveKeyWindow(void)
 
     if (@available(iOS 13.0, *))
     {
-        for (UIScene* scene in app.connectedScenes)
+        UIWindowScene* ws = GetActiveWindowScene();
+        if (ws)
         {
-            if (scene.activationState != UISceneActivationStateForegroundActive)
-                continue;
-            if (![scene isKindOfClass:[UIWindowScene class]])
-                continue;
-
-            UIWindowScene* windowScene = (UIWindowScene*)scene;
-            for (UIWindow* window in windowScene.windows)
+            for (UIWindow* window in ws.windows)
             {
-                if (window.isKeyWindow)
+                if (window != GOverlayWindow && window.isKeyWindow)
                     return window;
             }
-            if (windowScene.windows.firstObject)
-                return windowScene.windows.firstObject;
+            for (UIWindow* window in ws.windows)
+            {
+                if (window != GOverlayWindow && !window.hidden)
+                    return window;
+            }
         }
     }
 
     for (UIWindow* window in app.windows)
     {
-        if (window.isKeyWindow)
+        if (window != GOverlayWindow && window.isKeyWindow)
             return window;
     }
-    return app.windows.firstObject;
+    for (UIWindow* window in app.windows)
+    {
+        if (window != GOverlayWindow && !window.hidden)
+            return window;
+    }
+    return nil;
 }
 
-@interface MenuInteraction()
-
-@end
-
-@implementation MenuInteraction
-
-- (BOOL)pointInside:(CGPoint)InPoint withEvent:(UIEvent*)InEvent
+static BOOL PointHitsInteractiveOverlay(CGPoint InPoint)
 {
     if (MenDeal)
     {
         ImGuiContext* Context = ImGui::GetCurrentContext();
-
         if (Context)
         {
             const ImVector<ImGuiWindow*>& Windows = Context->Windows;
@@ -73,10 +92,15 @@ static UIWindow* GetActiveKeyWindow(void)
 
                 if (CurrentWindow->Active && !(CurrentWindow->Flags & ImGuiWindowFlags_NoInputs))
                 {
-                    CGRect TouchableArea = CGRectMake(CurrentWindow->Pos.x, CurrentWindow->Pos.y, CurrentWindow->Size.x, CurrentWindow->Size.y);
+                    CGRect TouchableArea = CGRectMake(
+                        CurrentWindow->Pos.x,
+                        CurrentWindow->Pos.y,
+                        CurrentWindow->Size.x,
+                        CurrentWindow->Size.y
+                    );
                     if (CGRectContainsPoint(TouchableArea, InPoint))
                     {
-                        return [super pointInside:InPoint withEvent:InEvent];
+                        return YES;
                     }
                 }
             }
@@ -86,7 +110,6 @@ static UIWindow* GetActiveKeyWindow(void)
     if (settings.MapEnabled)
     {
         Map& map = Map::GetInstance();
-
         ImVec2 widgetPos  = map.GetWidgetPosition();
         float  widgetSize = map.GetWidgetSize();
         CGRect widgetRect = CGRectMake(widgetPos.x, widgetPos.y, widgetSize, widgetSize);
@@ -96,119 +119,294 @@ static UIWindow* GetActiveKeyWindow(void)
             ImVec2 mapPos  = map.GetMapPosition();
             float  mapSize = settings.MapSetting.MapSize;
             CGRect mapRect = CGRectMake(mapPos.x, mapPos.y, mapSize, mapSize);
-
             if (CGRectContainsPoint(widgetRect, InPoint) || CGRectContainsPoint(mapRect, InPoint))
             {
-                return [super pointInside:InPoint withEvent:InEvent];
+                return YES;
             }
         }
         else if (CGRectContainsPoint(widgetRect, InPoint))
         {
-            return [super pointInside:InPoint withEvent:InEvent];
+            return YES;
         }
     }
 
     return NO;
 }
 
+@implementation DRGOverlayWindow
+
+- (UIView* _Nullable)hitTest:(CGPoint)point withEvent:(UIEvent* _Nullable)event
+{
+    // If an alert / modal view controller is presented on top of our overlay root VC, let UIKit handle it normally
+    if (self.rootViewController && self.rootViewController.presentedViewController != nil)
+    {
+        return [super hitTest:point withEvent:event];
+    }
+
+    // Always allow tapping/dragging the floating menu toggle button
+    if (GInvisibleMenuButton && !GInvisibleMenuButton.hidden)
+    {
+        CGPoint btnPoint = [GInvisibleMenuButton convertPoint:point fromView:self];
+        if ([GInvisibleMenuButton pointInside:btnPoint withEvent:event])
+        {
+            return GInvisibleMenuButton;
+        }
+    }
+
+    // Allow interacting with any visible quick-toggle UISwitch controls
+    UIView* switches[4] = { AutoFireSwitch, HideDrawSwitch, AimlockSwitch, FreezeSwitch };
+    for (int i = 0; i < 4; ++i)
+    {
+        UIView* sw = switches[i];
+        if (sw && !sw.hidden)
+        {
+            CGPoint swPoint = [sw convertPoint:point fromView:self];
+            if ([sw pointInside:swPoint withEvent:event])
+            {
+                return sw;
+            }
+        }
+    }
+
+    // Forward touches inside active ImGui windows or minimap to our touch view
+    if (GMenuTouchView && PointHitsInteractiveOverlay(point))
+    {
+        return GMenuTouchView;
+    }
+
+    // Pass all other touches cleanly through to the underlying game window
+    return nil;
+}
+
+@end
+
+@implementation DRGMenuInteraction
+
+- (BOOL)pointInside:(CGPoint)InPoint withEvent:(UIEvent*)InEvent
+{
+    if (PointHitsInteractiveOverlay(InPoint))
+    {
+        return [super pointInside:InPoint withEvent:InEvent];
+    }
+    return NO;
+}
+
 - (void)touchesBegan:(NSSet<UITouch*>*)InTouches withEvent:(UIEvent*)InEvent
 {
-    ImGuiDrawView* drawView = [GExtraInfo GetImGuiDrawView];
+    DRGImGuiDrawView* drawView = [GDRGMenuController GetImGuiDrawView];
     if (drawView && InEvent)
         [drawView updateIOWithTouchEvent:InEvent];
 }
 
 - (void)touchesMoved:(NSSet<UITouch*>*)InTouches withEvent:(UIEvent*)InEvent
 {
-    ImGuiDrawView* drawView = [GExtraInfo GetImGuiDrawView];
+    DRGImGuiDrawView* drawView = [GDRGMenuController GetImGuiDrawView];
     if (drawView && InEvent)
         [drawView updateIOWithTouchEvent:InEvent];
 }
 
 - (void)touchesCancelled:(NSSet<UITouch*>*)InTouches withEvent:(UIEvent*)InEvent
 {
-    ImGuiDrawView* drawView = [GExtraInfo GetImGuiDrawView];
+    DRGImGuiDrawView* drawView = [GDRGMenuController GetImGuiDrawView];
     if (drawView && InEvent)
         [drawView updateIOWithTouchEvent:InEvent];
 }
 
 - (void)touchesEnded:(NSSet<UITouch*>*)InTouches withEvent:(UIEvent*)InEvent
 {
-    ImGuiDrawView* drawView = [GExtraInfo GetImGuiDrawView];
+    DRGImGuiDrawView* drawView = [GDRGMenuController GetImGuiDrawView];
     if (drawView && InEvent)
         [drawView updateIOWithTouchEvent:InEvent];
 }
 
 @end
 
-@implementation MenuLoad
+@implementation DRGMenuLoad
 
-bool bIsMenuOpened = false;
-
-- (ImGuiDrawView*)GetImGuiDrawView
+- (DRGImGuiDrawView*)GetImGuiDrawView
 {
     return _ImGuiView;
 }
 
-static void InitializeMenuWithRetry(int remainingAttempts)
+static void EnsureOverlayInitializedOnMainThread(int remainingAttempts)
 {
-    UIWindow* keyWindow = GetActiveKeyWindow();
-    UIView* mainView = keyWindow.rootViewController.view ?: keyWindow;
-
-    if (!mainView)
-    {
-        if (remainingAttempts > 0)
+    dispatch_block_t initBlock = ^{
+        @try
         {
-            CallAfterSeconds(1)
+            try
             {
-                InitializeMenuWithRetry(remainingAttempts - 1);
-            });
-        }
-        return;
-    }
+                if (GDRGMenuController && GDRGMenuController.bInitialized)
+                {
+                    if (GOverlayWindow)
+                    {
+                        GOverlayWindow.hidden = NO;
+                        GOverlayWindow.windowLevel = UIWindowLevelAlert + 100.0f;
+                    }
+                    return;
+                }
 
-    if (!GExtraInfo)
+                UIWindowScene* activeScene = nil;
+                if (@available(iOS 13.0, *))
+                {
+                    activeScene = GetActiveWindowScene();
+                }
+                UIWindow* keyWindow = GetActiveKeyWindow();
+
+                if (!activeScene && !keyWindow)
+                {
+                    if (remainingAttempts > 0)
+                    {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                            EnsureOverlayInitializedOnMainThread(remainingAttempts - 1);
+                        });
+                    }
+                    return;
+                }
+
+                settings.Load();
+
+                if (!GDRGMenuController)
+                {
+                    GDRGMenuController = [DRGMenuLoad new];
+                }
+                [GDRGMenuController InitializeOverlayInScene:activeScene fallbackWindow:keyWindow];
+            }
+            catch (...)
+            {
+            }
+        }
+        @catch (NSException* /*exception*/)
+        {
+        }
+    };
+
+    if ([NSThread isMainThread])
     {
-        GExtraInfo = [MenuLoad new];
-        [GExtraInfo InitializeGestureRecognizers];
+        initBlock();
+    }
+    else
+    {
+        dispatch_async(dispatch_get_main_queue(), initBlock);
     }
 }
 
 + (void)load
 {
-    [super load];
-
-    CallAfterSeconds(3)
+    @try
     {
-        settings.Load();
-        InitializeMenuWithRetry(10);
-    });
+        try
+        {
+            bool expected = false;
+            if (!GDRGObserversRegistered.compare_exchange_strong(expected, true))
+                return;
+
+            NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+            [center addObserverForName:UIApplicationDidFinishLaunchingNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification* /*note*/) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    EnsureOverlayInitializedOnMainThread(15);
+                });
+            }];
+
+            [center addObserverForName:UIApplicationDidBecomeActiveNotification
+                                object:nil
+                                 queue:[NSOperationQueue mainQueue]
+                            usingBlock:^(NSNotification* /*note*/) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    EnsureOverlayInitializedOnMainThread(15);
+                });
+            }];
+
+            // Fallback in case the dylib is loaded after launch notifications already fired
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                EnsureOverlayInitializedOnMainThread(15);
+            });
+        }
+        catch (...)
+        {
+        }
+    }
+    @catch (NSException* /*exception*/)
+    {
+    }
 }
 
-- (void)InitializeGestureRecognizers
+- (void)InitializeOverlayInScene:(UIWindowScene* _Nullable)WindowScene fallbackWindow:(UIWindow* _Nullable)FallbackWindow
 {
-    UIWindow* keyWindow = GetActiveKeyWindow();
-    UIView* const MainApplicationView = keyWindow.rootViewController.view ?: keyWindow;
-    if (!MainApplicationView)
+    if (self.bInitialized)
         return;
 
-    const CGRect ScreenBounds = [[UIScreen mainScreen] bounds];
+    CGRect ScreenBounds = [[UIScreen mainScreen] bounds];
+    if (FallbackWindow && !CGRectIsEmpty(FallbackWindow.bounds))
+    {
+        ScreenBounds = FallbackWindow.bounds;
+    }
+    if (CGRectIsEmpty(ScreenBounds))
+    {
+        ScreenBounds = CGRectMake(0, 0, 844, 390);
+    }
 
-    [self SetupHiddenRecordingComponents:ScreenBounds InWindow:keyWindow];
-    [self InitializeImGuiDrawSystemInFallbackView:MainApplicationView];
-    [self SetupTouchInteractionLayer:MainApplicationView];
-    [self LoadAnimatedMenuButton:MainApplicationView];
-    [self SetupInvisibleDraggableButton:MainApplicationView];
-    [self CreateSwitches:ScreenBounds InWindow:keyWindow];
+    DRGOverlayWindow* overlay = nil;
+    if (@available(iOS 13.0, *))
+    {
+        if (WindowScene)
+        {
+            overlay = [[DRGOverlayWindow alloc] initWithWindowScene:WindowScene];
+            overlay.frame = WindowScene.coordinateSpace.bounds;
+        }
+    }
+    if (!overlay)
+    {
+        overlay = [[DRGOverlayWindow alloc] initWithFrame:ScreenBounds];
+    }
+    if (!overlay)
+        return;
+
+    overlay.windowLevel = UIWindowLevelAlert + 100.0f;
+    overlay.backgroundColor = [UIColor clearColor];
+    overlay.opaque = NO;
+    overlay.userInteractionEnabled = YES;
+
+    UIViewController* rootVC = [[UIViewController alloc] init];
+    rootVC.view = [[UIView alloc] initWithFrame:overlay.bounds];
+    rootVC.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    rootVC.view.backgroundColor = [UIColor clearColor];
+    rootVC.view.opaque = NO;
+    rootVC.view.userInteractionEnabled = YES;
+
+    overlay.rootViewController = rootVC;
+    overlay.hidden = NO;
+    GOverlayWindow = overlay;
+
+    UIView* containerRoot = rootVC.view;
+    const CGRect bounds = containerRoot.bounds;
+
+    [self SetupHiddenRecordingComponents:bounds InHostView:containerRoot];
+    [self InitializeImGuiDrawSystemInFallbackView:containerRoot];
+    [self SetupTouchInteractionLayer:containerRoot];
+    [self LoadMenuButton:containerRoot];
+    [self SetupInvisibleDraggableButton:containerRoot];
+    [self CreateSwitches:bounds InHostView:containerRoot];
+
+    self.bInitialized = YES;
 }
 
-- (void)SetupHiddenRecordingComponents:(CGRect)InScreenBounds InWindow:(UIWindow*)InWindow
+- (void)SetupHiddenRecordingComponents:(CGRect)InScreenBounds InHostView:(UIView*)InHostView
 {
+    if (!InHostView)
+        return;
+
     GHideRecordTextField = [[UITextField alloc] initWithFrame:InScreenBounds];
+    GHideRecordTextField.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    GHideRecordTextField.secureTextEntry = settings.StreamerMode;
+    GHideRecordTextField.userInteractionEnabled = NO;
+
     UIView* containerView = [[UIView alloc] initWithFrame:InScreenBounds];
+    containerView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     containerView.backgroundColor = [UIColor clearColor];
     containerView.userInteractionEnabled = YES;
-    GHideRecordTextField.secureTextEntry = settings.StreamerMode;
     [containerView addSubview:GHideRecordTextField];
 
     CALayer* const TextFieldLayer = GHideRecordTextField.layer;
@@ -218,17 +416,15 @@ static void InitializeMenuWithRetry(int remainingAttempts)
     {
         GHideRecordView = (UIView*)firstSublayerDelegate;
         GHideRecordView.frame = InScreenBounds;
+        GHideRecordView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         GHideRecordView.backgroundColor = [UIColor clearColor];
         GHideRecordView.userInteractionEnabled = YES;
+        [InHostView addSubview:GHideRecordView];
     }
     else
     {
         GHideRecordView = containerView;
-    }
-
-    if (GHideRecordView && InWindow)
-    {
-        [InWindow addSubview:GHideRecordView];
+        [InHostView addSubview:GHideRecordView];
     }
 }
 
@@ -236,18 +432,20 @@ static void InitializeMenuWithRetry(int remainingAttempts)
 {
     if (!_ImGuiView)
     {
-        _ImGuiView = [[ImGuiDrawView alloc] init];
+        _ImGuiView = [[DRGImGuiDrawView alloc] init];
     }
 
     if (!_ImGuiView || !_ImGuiView.view)
         return;
 
-    // Open menu directly on launch so the user enters the interface immediately
-    [ImGuiDrawView showChange:YES];
+    // Open menu directly on launch so the user sees the usable interface immediately
+    [DRGImGuiDrawView showChange:YES];
 
     UIView* hostView = GHideRecordView ?: FallbackView;
     if (hostView)
     {
+        _ImGuiView.view.frame = hostView.bounds;
+        _ImGuiView.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [hostView addSubview:_ImGuiView.view];
     }
 }
@@ -257,7 +455,7 @@ static void InitializeMenuWithRetry(int remainingAttempts)
     if (!InMainView)
         return;
 
-    GMenuTouchView = [[MenuInteraction alloc] initWithFrame:InMainView.bounds];
+    GMenuTouchView = [[DRGMenuInteraction alloc] initWithFrame:InMainView.bounds];
     GMenuTouchView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     GMenuTouchView.backgroundColor = [UIColor clearColor];
     [InMainView addSubview:GMenuTouchView];
@@ -276,15 +474,15 @@ static void InitializeMenuWithRetry(int remainingAttempts)
 
     CGRect rect = CGRectInset(CGRectMake(0, 0, ButtonSize, ButtonSize), 2.0f, 2.0f);
     UIBezierPath* path = [UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:ButtonSize * 0.32f];
-    [[UIColor colorWithRed:0.04f green:0.09f blue:0.13f alpha:0.85f] setFill];
+    [[UIColor colorWithRed:0.04f green:0.09f blue:0.13f alpha:0.88f] setFill];
     [path fill];
 
-    [[UIColor colorWithRed:0.02f green:0.91f blue:0.92f alpha:0.90f] setStroke];
+    [[UIColor colorWithRed:0.02f green:0.91f blue:0.92f alpha:0.95f] setStroke];
     path.lineWidth = 2.0f;
     [path stroke];
 
     NSDictionary* attrs = @{
-        NSFontAttributeName: [UIFont boldSystemFontOfSize:14.0f],
+        NSFontAttributeName: [UIFont boldSystemFontOfSize:13.0f],
         NSForegroundColorAttributeName: [UIColor colorWithRed:0.77f green:0.91f blue:0.98f alpha:1.0f]
     };
     NSString* badge = @"DRG";
@@ -302,15 +500,15 @@ static void InitializeMenuWithRetry(int remainingAttempts)
     return img;
 }
 
-- (void)LoadAnimatedMenuButton:(UIView*)InMainView
+- (void)LoadMenuButton:(UIView*)InMainView
 {
     if (!InMainView)
         return;
 
-    UIImage* buttonImage = [self CreateDefaultMenuButtonImage:56.0f];
+    UIImage* buttonImage = [self CreateDefaultMenuButtonImage:54.0f];
     if (buttonImage)
     {
-        self.CachedGifImage = buttonImage;
+        self.CachedButtonImage = buttonImage;
         [self CreateVisibleMenuButton:buttonImage InMainView:InMainView];
     }
 }
@@ -320,11 +518,12 @@ static void InitializeMenuWithRetry(int remainingAttempts)
     if (!InMainView)
         return;
 
-    const CGFloat ButtonSize = 56.0f;
+    const CGFloat ButtonSize = 54.0f;
     const CGFloat Margin = 20.0f;
+    const CGFloat DefaultX = MAX(Margin, InMainView.bounds.size.width - ButtonSize - Margin);
     const CGRect defaultFrame = GVisibleMenuButton
         ? GVisibleMenuButton.frame
-        : CGRectMake(Margin, CGRectGetMidY(InMainView.bounds) - ButtonSize * 0.5f, ButtonSize, ButtonSize);
+        : CGRectMake(DefaultX, 76.0f, ButtonSize, ButtonSize);
 
     GInvisibleMenuButton = [UIButton buttonWithType:UIButtonTypeCustom];
     GInvisibleMenuButton.frame = defaultFrame;
@@ -341,156 +540,67 @@ static void InitializeMenuWithRetry(int remainingAttempts)
     [InMainView addSubview:GInvisibleMenuButton];
 }
 
-- (void)CreateVisibleMenuButton:(UIImage*)InAnimatedImage InMainView:(UIView*)InMainView
+- (void)CreateVisibleMenuButton:(UIImage*)InButtonImage InMainView:(UIView*)InMainView
 {
     if (!InMainView)
         return;
 
-    const CGFloat ButtonSize = 56.0f;
+    const CGFloat ButtonSize = 54.0f;
     const CGFloat Margin = 20.0f;
-    const CGFloat CornerRadius = 18.0f;
+    const CGFloat CornerRadius = 17.0f;
+    const CGFloat DefaultX = MAX(Margin, InMainView.bounds.size.width - ButtonSize - Margin);
 
     GVisibleMenuButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    GVisibleMenuButton.frame = CGRectMake(
-        Margin,
-        CGRectGetMidY(InMainView.bounds) - ButtonSize * 0.5f,
-        ButtonSize,
-        ButtonSize
-    );
+    GVisibleMenuButton.frame = CGRectMake(DefaultX, 76.0f, ButtonSize, ButtonSize);
     GVisibleMenuButton.backgroundColor = [UIColor clearColor];
     GVisibleMenuButton.layer.cornerRadius = CornerRadius;
     GVisibleMenuButton.clipsToBounds = YES;
     GVisibleMenuButton.userInteractionEnabled = NO;
-    if (InAnimatedImage)
+    if (InButtonImage)
     {
-        [GVisibleMenuButton setImage:InAnimatedImage forState:UIControlStateNormal];
+        [GVisibleMenuButton setImage:InButtonImage forState:UIControlStateNormal];
     }
 
     UIView* hostView = GHideRecordView ?: InMainView;
     [hostView addSubview:GVisibleMenuButton];
 }
 
-- (void)CreateSwitches:(CGRect)ScreenBounds InWindow:(UIWindow*)InWindow
+- (void)CreateSwitches:(CGRect)ScreenBounds InHostView:(UIView*)InHostView
 {
-    if (!InWindow)
+    if (!InHostView)
         return;
 
-    // AutoFireSwitch
     AutoFireSwitch = [[UISwitch alloc] initWithFrame:CGRectZero];
     AutoFireSwitch.frame = CGRectMake(ScreenBounds.size.width - 53, CGRectGetMidY(ScreenBounds) - 16, 51, 31);
     AutoFireSwitch.hidden = YES;
-    [InWindow addSubview:AutoFireSwitch];
+    [InHostView addSubview:AutoFireSwitch];
 
-    // HideDrawSwitch
     HideDrawSwitch = [[UISwitch alloc] initWithFrame:CGRectZero];
     HideDrawSwitch.frame = CGRectMake(ScreenBounds.size.width - 53, 35, 51, 31);
     HideDrawSwitch.hidden = YES;
-    [InWindow addSubview:HideDrawSwitch];
+    [InHostView addSubview:HideDrawSwitch];
 
-    // AimlockSwitch
     AimlockSwitch = [[UISwitch alloc] initWithFrame:CGRectZero];
     AimlockSwitch.frame = CGRectMake(ScreenBounds.size.width - 53, CGRectGetMidY(ScreenBounds) + 16, 51, 31);
     AimlockSwitch.hidden = YES;
-    [InWindow addSubview:AimlockSwitch];
+    [InHostView addSubview:AimlockSwitch];
 
-    // FreezeSwitch
     FreezeSwitch = [[UISwitch alloc] initWithFrame:CGRectZero];
     FreezeSwitch.frame = CGRectMake(53, CGRectGetMidY(ScreenBounds), 51, 31);
     FreezeSwitch.hidden = YES;
-    [InWindow addSubview:FreezeSwitch];
-}
-
-- (UIImage* _Nullable)ProcessAnimatedImageData:(NSData* _Nonnull)InImageData
-{
-    if (!InImageData || InImageData.length == 0)
-    {
-        return nil;
-    }
-
-    CGImageSourceRef ImageSource = CGImageSourceCreateWithData((__bridge CFDataRef)InImageData, NULL);
-    if (!ImageSource)
-    {
-        return nil;
-    }
-
-    const size_t FrameCount = CGImageSourceGetCount(ImageSource);
-    if (FrameCount == 0)
-    {
-        CFRelease(ImageSource);
-        return nil;
-    }
-
-    NSMutableArray<UIImage*>* FrameImages = [NSMutableArray arrayWithCapacity:FrameCount];
-    NSTimeInterval TotalAnimationDuration = 0.0;
-
-    for (size_t FrameIndex = 0; FrameIndex < FrameCount; FrameIndex++)
-    {
-        @autoreleasepool
-        {
-            const CGImageRef _Nullable CurrentFrameRef = CGImageSourceCreateImageAtIndex(ImageSource, FrameIndex, NULL);
-            if (!CurrentFrameRef)
-            {
-                continue;
-            }
-
-            NSDictionary* FrameProperties = (__bridge_transfer NSDictionary*)CGImageSourceCopyPropertiesAtIndex(ImageSource, FrameIndex, NULL);
-            NSDictionary* GifFrameProperties = FrameProperties[(NSString* _Nonnull)kCGImagePropertyGIFDictionary];
-
-            NSNumber* FrameDelayTime = GifFrameProperties[(NSString* _Nonnull)kCGImagePropertyGIFUnclampedDelayTime];
-            if (!FrameDelayTime)
-            {
-                FrameDelayTime = GifFrameProperties[(NSString* _Nonnull)kCGImagePropertyGIFDelayTime];
-            }
-
-            const float MinFrameDuration = 0.011f;
-            const float DefaultFrameDuration = 0.100f;
-            if (!FrameDelayTime || FrameDelayTime.floatValue < MinFrameDuration)
-            {
-                FrameDelayTime = @(DefaultFrameDuration);
-            }
-
-            TotalAnimationDuration += FrameDelayTime.floatValue;
-
-            UIImage* ProcessedFrameImage = [UIImage imageWithCGImage:CurrentFrameRef
-                                                               scale:[UIScreen mainScreen].scale
-                                                         orientation:UIImageOrientationUp];
-            if (ProcessedFrameImage)
-            {
-                [FrameImages addObject:ProcessedFrameImage];
-            }
-
-            CGImageRelease(CurrentFrameRef);
-        }
-    }
-
-    CFRelease(ImageSource);
-
-    if (FrameImages.count == 0)
-    {
-        return nil;
-    }
-
-    if (TotalAnimationDuration <= 0.0)
-    {
-        constexpr float DefaultFPS = 10.0f;
-        TotalAnimationDuration = (1.0f / DefaultFPS) * FrameImages.count;
-    }
-
-    return [UIImage animatedImageWithImages:FrameImages duration:TotalAnimationDuration];
+    [InHostView addSubview:FreezeSwitch];
 }
 
 - (void)OnMenuButtonTapped:(UITapGestureRecognizer*)InTapGesture
 {
     if (InTapGesture && InTapGesture.state == UIGestureRecognizerStateEnded)
     {
-        const BOOL bCurrentMenuVisibility = [ImGuiDrawView isMenuShowing];
-
+        const BOOL bCurrentMenuVisibility = [DRGImGuiDrawView isMenuShowing];
         if (bCurrentMenuVisibility)
         {
             settings.Save();
         }
-
-        [ImGuiDrawView showChange:!bCurrentMenuVisibility];
+        [DRGImGuiDrawView showChange:!bCurrentMenuVisibility];
     }
 }
 
@@ -513,10 +623,7 @@ static void InitializeMenuWithRetry(int remainingAttempts)
         InDraggedButton.center.y + VerticalDelta
     );
 
-    UIWindow* keyWindow = GetActiveKeyWindow();
-    const CGRect ScreenBounds = keyWindow.rootViewController.view
-        ? keyWindow.rootViewController.view.bounds
-        : [[UIScreen mainScreen] bounds];
+    const CGRect ScreenBounds = GOverlayWindow ? GOverlayWindow.bounds : [[UIScreen mainScreen] bounds];
     [self ClampButtonToScreenBounds:InDraggedButton WithScreenBounds:ScreenBounds];
 
     if (GVisibleMenuButton)
@@ -532,24 +639,14 @@ static void InitializeMenuWithRetry(int remainingAttempts)
         return;
 
     CGPoint ClampedCenter = InButton.center;
+    const CGFloat halfW = InButton.bounds.size.width * 0.5f;
+    const CGFloat halfH = InButton.bounds.size.height * 0.5f;
 
-    if (ClampedCenter.x < 0)
-    {
-        ClampedCenter.x = 0;
-    }
-    else if (ClampedCenter.x > InScreenBounds.size.width)
-    {
-        ClampedCenter.x = InScreenBounds.size.width;
-    }
+    if (ClampedCenter.x < halfW) ClampedCenter.x = halfW;
+    else if (ClampedCenter.x > InScreenBounds.size.width - halfW) ClampedCenter.x = InScreenBounds.size.width - halfW;
 
-    if (ClampedCenter.y < 0)
-    {
-        ClampedCenter.y = 0;
-    }
-    else if (ClampedCenter.y > InScreenBounds.size.height)
-    {
-        ClampedCenter.y = InScreenBounds.size.height;
-    }
+    if (ClampedCenter.y < halfH) ClampedCenter.y = halfH;
+    else if (ClampedCenter.y > InScreenBounds.size.height - halfH) ClampedCenter.y = InScreenBounds.size.height - halfH;
 
     InButton.center = ClampedCenter;
 }

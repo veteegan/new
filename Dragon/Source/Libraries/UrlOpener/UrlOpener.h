@@ -4,7 +4,8 @@
 extern "C" {
 #endif
 
-void OpenURL(const char *url);
+void DRG_OpenURL(const char *url);
+#define OpenURL DRG_OpenURL
 
 #ifdef __cplusplus
 }

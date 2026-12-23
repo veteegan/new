@@ -7,14 +7,14 @@
 #include <CoreText/CoreText.h>
 #include <UIKit/UIKit.h>
 
-@interface ImGuiDrawView () <MTKViewDelegate>
+@interface DRGImGuiDrawView () <MTKViewDelegate>
 
 @property (nonatomic, strong) id <MTLDevice> device;
 @property (nonatomic, strong) id <MTLCommandQueue> commandQueue;
 
 @end
 
-@implementation ImGuiDrawView
+@implementation DRGImGuiDrawView
 
 - (void)UpdateSwitches
 {
@@ -66,42 +66,51 @@
     if (!self)
         return nil;
 
-    _device = MTLCreateSystemDefaultDevice();
-    if (!_device)
-        return nil;
-
-    _commandQueue = [_device newCommandQueue];
-    if (!_commandQueue)
-        return nil;
-
-    IMGUI_CHECKVERSION();
-    if (!ImGui::GetCurrentContext())
+    @try
     {
-        ImGui::CreateContext();
+        _device = MTLCreateSystemDefaultDevice();
+        if (!_device)
+            return nil;
+
+        _commandQueue = [_device newCommandQueue];
+        if (!_commandQueue)
+            return nil;
+
+        IMGUI_CHECKVERSION();
+        if (!ImGui::GetCurrentContext())
+        {
+            ImGui::CreateContext();
+        }
+        ImGuiIO& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
+
+        io.Fonts->Clear();
+
+        FontRanges &ranges = FontRanges::GetInstance();
+
+        ImFontConfig font_config;
+        font_config.FontDataOwnedByAtlas = false;
+        Font = io.Fonts->AddFontFromMemoryCompressedTTF(ARKFont_compressed_data, ARKFont_compressed_size, 14.f, &font_config, ranges.latin_ranges);
+        if (!Font)
+        {
+            Font = io.Fonts->AddFontDefault();
+        }
+
+        ImFontConfig fa_config;
+        fa_config.MergeMode = true;
+        fa_config.PixelSnapH = true;
+        fa_config.FontDataOwnedByAtlas = false;
+        GIconFont = io.Fonts->AddFontFromMemoryCompressedTTF(fa6_solid_compressed_data, fa6_solid_compressed_size, 14.f, &fa_config, ranges.icons_ranges_max);
+
+        FontRanges::DestroyInstance();
+
+        ImGui_ImplMetal_Init(_device);
     }
-    ImGuiIO& io = ImGui::GetIO();
-
-    io.Fonts->Clear();
-
-    FontRanges &ranges = FontRanges::GetInstance();
-
-    ImFontConfig font_config;
-    font_config.FontDataOwnedByAtlas = false;
-    Font = io.Fonts->AddFontFromMemoryCompressedTTF(ARKFont_compressed_data, ARKFont_compressed_size, 14.f, &font_config, ranges.latin_ranges);
-    if (!Font)
+    @catch (NSException* /*e*/)
     {
-        Font = io.Fonts->AddFontDefault();
+        return nil;
     }
-
-    ImFontConfig fa_config;
-    fa_config.MergeMode = true;
-    fa_config.PixelSnapH = true;
-    fa_config.FontDataOwnedByAtlas = false;
-    GIconFont = io.Fonts->AddFontFromMemoryCompressedTTF(fa6_solid_compressed_data, fa6_solid_compressed_size, 14.f, &fa_config, ranges.icons_ranges_max);
-
-    FontRanges::DestroyInstance();
-
-    ImGui_ImplMetal_Init(_device);
 
     return self;
 }

@@ -54,11 +54,11 @@ inline bool MenDeal = true;
 
 static Settings &settings = Settings::GetInstance();
 
-static OSLogManager Console("com.example.projdragon", "ProjDragon");
+static OSLogManager Console("com.dragon.menu", "DragonMenu");
 
 inline UIButton* GInvisibleMenuButton = nullptr;
 inline UIButton* GVisibleMenuButton = nullptr;
-inline MenuInteraction* GMenuTouchView = nullptr;
+inline DRGMenuInteraction* GMenuTouchView = nullptr;
 inline UITextField* GHideRecordTextField = nullptr;
 inline UIView* GHideRecordView = nullptr;
 

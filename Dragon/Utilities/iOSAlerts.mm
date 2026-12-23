@@ -1,8 +1,19 @@
 #include "iOSAlerts.h"
 #include "ConvertUtils.hpp"
+#include "../MenuLoad/MenuLoad.h"
 
 static UIViewController* GetTopPresenterViewController(void)
 {
+    if (GOverlayWindow && GOverlayWindow.rootViewController)
+    {
+        UIViewController* top = GOverlayWindow.rootViewController;
+        while (top.presentedViewController)
+        {
+            top = top.presentedViewController;
+        }
+        return top;
+    }
+
     UIWindow* keyWindow = nil;
     UIApplication* app = UIApplication.sharedApplication;
     if (!app)

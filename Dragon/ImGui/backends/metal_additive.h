@@ -23,12 +23,17 @@ extern "C" {
 #endif
 
 // Callbacks you can push with ImDrawList::AddCallback()
-IMGUI_IMPL_API void          ImGui_ImplMetal_AdditiveOnCB (const ImDrawList*, const ImDrawCmd*);
-IMGUI_IMPL_API void          ImGui_ImplMetal_AdditiveOffCB(const ImDrawList*, const ImDrawCmd*);
+IMGUI_IMPL_API void          DRG_ImGui_ImplMetal_AdditiveOnCB (const ImDrawList*, const ImDrawCmd*);
+IMGUI_IMPL_API void          DRG_ImGui_ImplMetal_AdditiveOffCB(const ImDrawList*, const ImDrawCmd*);
 
 // Convenience getters that return function pointers to the above
-IMGUI_IMPL_API ImDrawCallback ImGui_ImplMetal_AdditiveOnCallback(void);
-IMGUI_IMPL_API ImDrawCallback ImGui_ImplMetal_AdditiveOffCallback(void);
+IMGUI_IMPL_API ImDrawCallback DRG_ImGui_ImplMetal_AdditiveOnCallback(void);
+IMGUI_IMPL_API ImDrawCallback DRG_ImGui_ImplMetal_AdditiveOffCallback(void);
+
+#define ImGui_ImplMetal_AdditiveOnCB        DRG_ImGui_ImplMetal_AdditiveOnCB
+#define ImGui_ImplMetal_AdditiveOffCB       DRG_ImGui_ImplMetal_AdditiveOffCB
+#define ImGui_ImplMetal_AdditiveOnCallback  DRG_ImGui_ImplMetal_AdditiveOnCallback
+#define ImGui_ImplMetal_AdditiveOffCallback DRG_ImGui_ImplMetal_AdditiveOffCallback
 
 #ifdef __cplusplus
 }

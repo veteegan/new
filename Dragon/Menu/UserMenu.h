@@ -327,25 +327,30 @@ private:
         }
         
         dispatch_async(dispatch_get_main_queue(), ^{
-            UIWindow *window = nil;
-            if (@available(iOS 13.0, *)) {
-                for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-                    if ([scene isKindOfClass:[UIWindowScene class]]) {
-                        UIWindowScene *windowScene = (UIWindowScene *)scene;
-                        for (UIWindow *w in windowScene.windows) {
-                            if (w.isKeyWindow) { window = w; break; }
+            UIViewController *rootViewController = nil;
+            if (GOverlayWindow && GOverlayWindow.rootViewController) {
+                rootViewController = GOverlayWindow.rootViewController;
+            } else {
+                UIWindow *window = nil;
+                if (@available(iOS 13.0, *)) {
+                    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                        if ([scene isKindOfClass:[UIWindowScene class]]) {
+                            UIWindowScene *windowScene = (UIWindowScene *)scene;
+                            for (UIWindow *w in windowScene.windows) {
+                                if (w.isKeyWindow) { window = w; break; }
+                            }
+                            if (!window && windowScene.windows.firstObject) {
+                                window = windowScene.windows.firstObject;
+                            }
+                            if (window) break;
                         }
-                        if (!window && windowScene.windows.firstObject) {
-                            window = windowScene.windows.firstObject;
-                        }
-                        if (window) break;
                     }
                 }
+                if (!window) {
+                    window = UIApplication.sharedApplication.windows.firstObject;
+                }
+                rootViewController = window ? window.rootViewController : nil;
             }
-            if (!window) {
-                window = UIApplication.sharedApplication.windows.firstObject;
-            }
-            UIViewController *rootViewController = window ? window.rootViewController : nil;
             while (rootViewController.presentedViewController)
             {
                 rootViewController = rootViewController.presentedViewController;
