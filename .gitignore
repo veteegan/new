@@ -1,0 +1,49 @@
+# OS & Editor junk
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/
+*.user
+*.swp
+*.swo
+*~
+
+# Xcode & Theos build artifacts
+.theos/
+packages/
+obj/
+build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+*.xcuserdatad/
+*.xcarchive
+*.ipa
+*.deb
+*.dylib
+*.dSYM/
+*.o
+*.d
+*.obj
+*.exe
+*.pdb
+*.tmp
+*.log
+
+# Heavy / external / archive assets
+*.zip
+*.tar.gz
+*.7z
+Preview/
+Dragon/vendor/
+
+# Sensitive configuration & credentials
+.env
+.env.*
+!.env.example
+*.p12
+*.mobileprovision
+*.pem
+*.key
+*.cer
